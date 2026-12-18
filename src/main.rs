@@ -166,7 +166,7 @@ fn discover(cfg: &Config, view: &Path) -> Vec<Result<Vec<String>, String>> {
 
 fn with_temp_view<T>(l: &Loaded, f: impl FnOnce(&Path) -> T) -> Result<T> {
     let dir = std::env::temp_dir().join(format!("prova-view-{}", std::process::id()));
-    view::build(&l.cfg, &l.root, &l.path, &dir)?;
+    view::build(&l.cfg, &l.root, &l.path, &dir, false)?;
     let r = f(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(r)
@@ -350,7 +350,7 @@ fn cmd_run(mut args: Args, json: bool) -> Result<u8> {
     std::fs::create_dir_all(&out)?;
     let out = out.canonicalize()?;
     let view_dir = out.join("view");
-    view::build(&l.cfg, &l.root, &l.path, &view_dir)?;
+    view::build(&l.cfg, &l.root, &l.path, &view_dir, true).map_err(into_usage)?;
     let discovered = discover(&l.cfg, &view_dir);
     for (set, found) in l.cfg.scenario_set.iter().zip(&discovered) {
         if let Err(e) = found {
@@ -440,6 +440,7 @@ fn into_usage(e: anyhow::Error) -> anyhow::Error {
         || m.contains("reserved")
         || m.contains("sha512 mismatch")
         || m.contains("exactly one node")
+        || m.contains(" does not exist")
     {
         Usage(m).into()
     } else {

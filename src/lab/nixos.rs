@@ -44,7 +44,7 @@ pub fn run(
     std::fs::create_dir_all(&dir)?;
 
     let abs = |p: &Path| root.join(p).display().to_string();
-    let files: BTreeMap<String, String> = view::sources(cfg, root, config_path)?
+    let files: BTreeMap<String, String> = view::sources(cfg, root, config_path, true)?
         .into_iter()
         .map(|(dest, src)| (dest, src.display().to_string()))
         .collect();
