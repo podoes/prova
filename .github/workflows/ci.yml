@@ -1,0 +1,89 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  examples:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+      - run: sudo apt-get install -y qemu-system-x86 qemu-utils
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Run the hello example
+        working-directory: examples/hello
+        run: |
+          prova=$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/release/prova
+          $prova check
+          status=0
+          for lab in local vm debian; do
+            $prova run --lab $lab || status=1
+            $prova report target/prova/$lab >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit $status
+
+  ssh-lab:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - name: Prepare a local sshd
+        run: |
+          sudo systemctl start ssh
+          mkdir -p ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_prova
+          cat ~/.ssh/id_prova.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          key=$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
+          mkdir /tmp/ssh-example
+          cat > /tmp/ssh-example/prova.toml <<EOT
+          [project]
+          name = "ssh-example"
+
+          [[feature]]
+          id = "ssh.whoami"
+          title = "A scenario reaches a node over SSH"
+          doc = "prova.toml"
+          scenarios = ["whoami"]
+
+          [[scenario]]
+          id = "whoami"
+          lab = "local-ssh"
+          run = ["sh", "-c", "\$PROVA_SSH_LOCAL whoami | grep -q runner"]
+
+          [lab.local-ssh.provider.ssh]
+          key_env = "SSH_KEY"
+          [lab.local-ssh.provider.ssh.nodes.local]
+          user = "runner"
+          host = "127.0.0.1"
+          ip = "127.0.0.1"
+          host_key = "$key"
+          EOT
+      - name: Run
+        working-directory: /tmp/ssh-example
+        env:
+          GITHUB_RUN_ID: "1"
+        run: |
+          export SSH_KEY="$(cat ~/.ssh/id_prova)"
+          git init -q . && git add -A
+          $GITHUB_WORKSPACE/target/release/prova run --lab local-ssh

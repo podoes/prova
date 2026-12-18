@@ -1,0 +1,63 @@
+#:schema https://raw.githubusercontent.com/podoes/prova/v0.1.0/prova.schema.json
+[project]
+name = "hello"
+code = ["checks/**", "lab/**"]
+
+[files]
+lab = "lab"
+checks = "checks"
+
+[[feature]]
+id = "local.echo"
+title = "A scenario runs on the host"
+doc = "README.md"
+paths = ["checks/**"]
+scenarios = ["echo", "check.one.sh", "check.two.sh"]
+
+[[feature]]
+id = "vm.web"
+title = "A NixOS VM serves a page"
+doc = "README.md"
+paths = ["lab/vm.nix"]
+scenarios = ["web.reachable"]
+
+[[feature]]
+id = "debian.boot"
+title = "A Debian cloud image boots and accepts SSH"
+doc = "README.md"
+scenarios = ["debian.ssh"]
+
+[[scenario]]
+id = "echo"
+lab = "local"
+run = ["sh", "-c", "test \"$PROVA_SCENARIO\" = echo"]
+
+[[scenario]]
+id = "web.reachable"
+lab = "vm"
+run = ["sh", "-c", "curl -fsS http://$PROVA_NODE_WEB_HOST/ | grep -q 'hello from prova'"]
+
+[[scenario]]
+id = "debian.ssh"
+lab = "debian"
+run = ["sh", "-c", "$PROVA_SSH_SERVER cat /etc/debian_version | grep -q '^13'"]
+
+[[scenario_set]]
+prefix = "check."
+lab = "local"
+discover = ["ls", "checks"]
+run = ["sh", "checks/{name}"]
+
+[lab.local]
+provider = "local"
+
+[lab.vm.provider.nixos]
+nodes = "lab/vm.nix"
+packages = ["curl"]
+[lab.vm.provider.nixos.nixpkgs]
+url = "https://github.com/NixOS/nixpkgs/archive/1c872b8c508bbbfebc1b0b74777ff391ce0a574c.tar.gz"
+sha256 = "1fwh34aq79nsm6pqi2z0nzq6jpdlh5abf3093y01gsn0c4smx7hd"
+
+[lab.debian.provider.cloud-image.nodes.server]
+image_url = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-genericcloud-amd64-20261217-2695.qcow2"
+sha512 = "95353a3ba8480eb3560ccbb6cff82738d9d0fb066cc30fff9ce8d6978468f8cb82d5b935b8f150d3f481f33dba62be6b2236e7a79111e33569762269867a2e42"

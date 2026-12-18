@@ -1,0 +1,36 @@
+name: prova
+description: Install prova, optionally with KVM access and QEMU
+inputs:
+  version:
+    description: Release tag to install, such as v0.1.0
+    required: true
+  kvm:
+    description: Make /dev/kvm usable by the runner user
+    default: "false"
+  qemu:
+    description: Install qemu-system-x86 and qemu-utils
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install prova
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        dir="$RUNNER_TEMP/prova/dl"
+        mkdir -p "$dir" "$RUNNER_TEMP/prova/bin"
+        gh release download "$VERSION" --repo podoes/prova --dir "$dir" \
+          --pattern prova-x86_64-unknown-linux-musl --pattern prova-x86_64-unknown-linux-musl.sha256
+        (cd "$dir" && sha256sum -c prova-x86_64-unknown-linux-musl.sha256)
+        install -m 0755 "$dir/prova-x86_64-unknown-linux-musl" "$RUNNER_TEMP/prova/bin/prova"
+        echo "$RUNNER_TEMP/prova/bin" >> "$GITHUB_PATH"
+    - name: Enable KVM
+      if: inputs.kvm == 'true'
+      shell: bash
+      run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+    - name: Install QEMU
+      if: inputs.qemu == 'true'
+      shell: bash
+      run: sudo apt-get install -y qemu-system-x86 qemu-utils
