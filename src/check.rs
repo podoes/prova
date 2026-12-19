@@ -6,6 +6,20 @@ use globset::{Glob, GlobMatcher};
 
 use crate::config::Config;
 
+/// What the issue tracker says about one issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Issue {
+    /// The issue exists and is open.
+    Open,
+    /// The issue exists and is closed.
+    Closed,
+    /// No such issue.
+    NotFound,
+}
+
+/// Looks one issue up; `Err` carries why the tracker could not be asked.
+pub type Lookup<'a> = &'a dyn Fn(u32) -> Result<Issue, String>;
+
 /// Everything `check` looks at.
 pub struct Input<'a> {
     /// The parsed config.
@@ -18,6 +32,60 @@ pub struct Input<'a> {
     pub changed: Option<&'a [String]>,
     /// Whether `--release` is given.
     pub release: bool,
+    /// Issue lookup; `None` when `--no-issues` is given. Unused unless `project.issues` is set.
+    pub issues: Option<Lookup<'a>>,
+}
+
+/// One issue cited by a feature.
+struct Citation {
+    /// `feature <id>: unproven item "<what>"` or `feature <id>: failing scenario <sid>`.
+    who: String,
+    issue: u32,
+    /// What to do when the issue is closed.
+    remedy: &'static str,
+}
+
+fn citations(cfg: &Config) -> Vec<Citation> {
+    let mut out = Vec::new();
+    for f in &cfg.feature {
+        for u in &f.unproven {
+            out.push(Citation {
+                who: format!("feature {}: unproven item \"{}\"", f.id, u.what),
+                issue: u.issue,
+                remedy: "Remove the item if it is proven",
+            });
+        }
+        for fl in &f.failing {
+            out.push(Citation {
+                who: format!("feature {}: failing scenario {}", f.id, fl.scenario),
+                issue: fl.issue,
+                remedy: "Remove the entry if the scenario passes",
+            });
+        }
+    }
+    out
+}
+
+fn issue_errors(cfg: &Config, slug: &str, lookup: Lookup<'_>) -> Vec<String> {
+    let mut seen: BTreeMap<u32, Result<Issue, String>> = BTreeMap::new();
+    let mut errors = Vec::new();
+    for c in citations(cfg) {
+        let state = seen.entry(c.issue).or_insert_with(|| lookup(c.issue));
+        let Citation { who, issue, remedy } = c;
+        match state {
+            Ok(Issue::Open) => {}
+            Ok(Issue::Closed) => errors.push(format!(
+                "{who} cites #{issue}, which is closed. {remedy}, or cite an open issue."
+            )),
+            Ok(Issue::NotFound) => errors.push(format!(
+                "{who} cites #{issue}, which does not exist in {slug}. Cite an open issue."
+            )),
+            Err(why) => errors.push(format!(
+                "{who} cites #{issue}: cannot look it up in {slug}: {why}. Pass --no-issues to skip this check offline."
+            )),
+        }
+    }
+    errors
 }
 
 fn matcher(glob: &str) -> Option<GlobMatcher> {
@@ -176,6 +244,9 @@ pub fn check(input: &Input<'_>) -> Vec<String> {
             }
         }
     }
+    if let (Some(slug), Some(lookup)) = (&cfg.project.issues, input.issues) {
+        errors.extend(issue_errors(cfg, slug, lookup));
+    }
     errors
 }
 
@@ -186,17 +257,24 @@ mod tests {
 
     const HEAD: &str = "[project]\nname = \"p\"\ncode = [\"src/**\"]\nunmapped = [\"src/gen/**\"]\n[lab.l]\nprovider = \"local\"\n";
 
-    fn cfg(extra: &str) -> Config {
-        from_str::<Config>(&format!("{HEAD}{extra}"), FileFormat::Toml).unwrap()
-    }
-
     fn run(
         extra: &str,
         discovered: &[Result<Vec<String>, String>],
         changed: Option<&[String]>,
         release: bool,
     ) -> Vec<String> {
-        let c = cfg(extra);
+        run_issues(HEAD, extra, discovered, changed, release, None)
+    }
+
+    fn run_issues(
+        head: &str,
+        extra: &str,
+        discovered: &[Result<Vec<String>, String>],
+        changed: Option<&[String]>,
+        release: bool,
+        issues: Option<Lookup<'_>>,
+    ) -> Vec<String> {
+        let c = from_str::<Config>(&format!("{head}{extra}"), FileFormat::Toml).unwrap();
         let files: Vec<String> = ["src/a.rs", "src/gen/x.rs", "src/b.rs", "docs/a.md"]
             .map(String::from)
             .to_vec();
@@ -206,6 +284,7 @@ mod tests {
             files: &files,
             changed,
             release,
+            issues,
         })
     }
 
@@ -371,5 +450,113 @@ mod tests {
                 "release blocked: feature f: scenario s is failing (#9)"
             ]
         );
+    }
+
+    const WITH_ISSUES: &str =
+        "[project]\nname = \"p\"\nissues = \"o/r\"\n[lab.l]\nprovider = \"local\"\n";
+
+    const CITING: &str = "[[feature.unproven]]\nwhat = \"TLS on remote edge\"\nissue = 409\n[[feature.failing]]\nscenario = \"s\"\nissue = 500\n";
+
+    fn citing() -> String {
+        format!("{OK}{CITING}")
+    }
+
+    fn issues(head: &str, lookup: Option<Lookup<'_>>) -> Vec<String> {
+        run_issues(head, &citing(), &[], None, false, lookup)
+    }
+
+    #[test]
+    fn open_issue_is_fine() {
+        assert_eq!(
+            issues(WITH_ISSUES, Some(&|_| Ok(Issue::Open))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn closed_issue_names_item_issue_and_fix() {
+        let e = issues(
+            WITH_ISSUES,
+            Some(&|n| Ok(if n == 409 { Issue::Closed } else { Issue::Open })),
+        );
+        assert_eq!(
+            e,
+            vec![
+                "feature f: unproven item \"TLS on remote edge\" cites #409, which is closed. Remove the item if it is proven, or cite an open issue."
+            ]
+        );
+    }
+
+    #[test]
+    fn closed_failing_entry_is_reported() {
+        let e = issues(
+            WITH_ISSUES,
+            Some(&|n| Ok(if n == 500 { Issue::Closed } else { Issue::Open })),
+        );
+        assert_eq!(
+            e,
+            vec![
+                "feature f: failing scenario s cites #500, which is closed. Remove the entry if the scenario passes, or cite an open issue."
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_issue_is_an_error() {
+        let e = issues(
+            WITH_ISSUES,
+            Some(&|n| {
+                Ok(if n == 409 {
+                    Issue::NotFound
+                } else {
+                    Issue::Open
+                })
+            }),
+        );
+        assert_eq!(
+            e,
+            vec![
+                "feature f: unproven item \"TLS on remote edge\" cites #409, which does not exist in o/r. Cite an open issue."
+            ]
+        );
+    }
+
+    #[test]
+    fn lookup_failure_is_an_error() {
+        let e = issues(WITH_ISSUES, Some(&|_| Err("gh is not installed".into())));
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(
+            e[0].contains("cannot look it up in o/r: gh is not installed. Pass --no-issues"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn each_issue_is_looked_up_once() {
+        let calls = std::cell::Cell::new(0);
+        let both = citing().replace("issue = 500", "issue = 409");
+        let e = run_issues(
+            WITH_ISSUES,
+            &both,
+            &[],
+            None,
+            false,
+            Some(&|_| {
+                calls.set(calls.get() + 1);
+                Ok(Issue::Open)
+            }),
+        );
+        assert_eq!((e, calls.get()), (Vec::new(), 1));
+    }
+
+    #[test]
+    fn no_issues_flag_skips_the_check() {
+        assert_eq!(issues(WITH_ISSUES, None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn setting_absent_skips_the_check() {
+        let e = issues(HEAD, Some(&|_| panic!("must not look up")));
+        assert_eq!(e, Vec::<String>::new());
     }
 }

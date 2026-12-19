@@ -27,7 +27,7 @@ prova run --lab debian      # Debian cloud image; needs /dev/kvm, qemu-system-x8
 Put this line first in `prova.toml` so editors that use Taplo or Even Better TOML check the file:
 
 ```toml
-#:schema https://raw.githubusercontent.com/podoes/prova/v0.1.0/prova.schema.json
+#:schema https://raw.githubusercontent.com/podoes/prova/v0.1.1/prova.schema.json
 ```
 
 `prova schema` lists every key with its type, default and meaning. A config error is printed with its key path, file position and a "did you mean" hint; `--json` prints the same errors as JSON with a `fix` entry an agent can apply.
@@ -36,12 +36,30 @@ Put this line first in `prova.toml` so editors that use Taplo or Even Better TOM
 
 | Command | What it does |
 |---|---|
-| `prova check [--changed <rev>] [--release]` | Fails when a scenario or feature is dangling, a glob matches nothing, a doc is missing, or (with `--changed`) a changed source file belongs to no feature. `--release` also fails on `unproven` entries with `blocks_release = true` and on `failing` entries. |
+| `prova check [--changed <rev>] [--release] [--no-issues]` | Fails when a scenario or feature is dangling, a glob matches nothing, a doc is missing, or (with `--changed`) a changed source file belongs to no feature. `--release` also fails on `unproven` entries with `blocks_release = true` and on `failing` entries. With `project.issues` set it also fails for entries that cite a closed issue (see below). |
 | `prova list [--lab l]` | Prints `<id> <lab> <needs>` per scenario. |
 | `prova run --lab l [--only id]... [--require-secrets] [--out dir] [--interactive]` | Runs the scenarios of a lab that a feature names. Exit 1 when any fails. `--interactive` opens the NixOS test driver shell. |
 | `prova report <dir>` | Markdown table of a report, for `$GITHUB_STEP_SUMMARY`. |
 
 Only one `prova run` runs at a time on a machine: it holds `~/.cache/prova/run.lock`.
+
+## Keeping `unproven` and `failing` honest
+
+Set the repository that holds your issues:
+
+```toml
+[project]
+name = "podkit"
+issues = "podoes/podkit"
+```
+
+`prova check` then looks up the issue of every `unproven` and `failing` entry with `gh api repos/<owner>/<name>/issues/<n>` (`gh` is on GitHub-hosted runners and reads `GH_TOKEN`; give the step `env: { GH_TOKEN: ${{ github.token }} }`). An entry whose issue is closed or does not exist fails the check, with the feature, the item, the issue number and what to do:
+
+```
+feature remote_routing: unproven item "TLS on remote edge" cites #409, which is closed. Remove the item if it is proven, or cite an open issue.
+```
+
+A missing `gh`, a network error or a bad token also fails the check, because a check that cannot run proves nothing. Pass `--no-issues` to skip the lookup offline. Without `project.issues` nothing is looked up.
 
 ## The nodes contract
 
@@ -91,9 +109,9 @@ A scenario never skips because a precondition is missing. Declare `needs = ["NAM
 ## In CI
 
 ```yaml
-- uses: podoes/prova@v0.1.0
+- uses: podoes/prova@v0.1.1
   with:
-    version: v0.1.0
+    version: v0.1.1
     kvm: true      # make /dev/kvm usable on GitHub-hosted runners
     qemu: true     # install qemu for cloud-image labs
 - run: prova check
