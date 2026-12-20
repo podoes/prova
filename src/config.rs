@@ -40,6 +40,9 @@ pub struct Project {
     /// Globs of files that no feature needs to own.
     #[config(default)]
     pub unmapped: Vec<String>,
+    /// GitHub repository (`owner/name`) holding the issues that `unproven` and `failing` entries cite. When set, `prova check` fails for an entry whose issue is closed or missing. Default: not checked.
+    #[config(validate = valid_repo)]
+    pub issues: Option<String>,
 }
 
 /// One user-visible capability and the proof that it works.
@@ -244,6 +247,20 @@ pub struct SshNode {
     pub ip: String,
     /// The host's public key: `<type> <base64>`.
     pub host_key: String,
+}
+
+#[allow(clippy::ptr_arg, reason = "forgeconf passes &FieldType")]
+fn valid_repo(s: &Option<String>) -> Result<(), ConfigError> {
+    let Some(s) = s else { return Ok(()) };
+    let part = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    match s.split_once('/') {
+        Some((o, r)) if part(o) && part(r) => Ok(()),
+        _ => Err(ConfigError::invalid("must be owner/name")),
+    }
 }
 
 #[allow(clippy::ptr_arg, reason = "forgeconf passes &FieldType")]

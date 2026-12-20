@@ -24,7 +24,7 @@ const HELP: &str = "\
 prova: prove features end to end
 
 usage:
-  prova check [--config f] [--changed <git rev>] [--release]
+  prova check [--config f] [--changed <git rev>] [--release] [--no-issues]
   prova list [--config f] [--lab l]
   prova run --lab <l> [--config f] [--only <id>]... [--require-secrets] [--out <dir>] [--interactive]
   prova report <out dir>
@@ -164,6 +164,31 @@ fn discover(cfg: &Config, view: &Path) -> Vec<Result<Vec<String>, String>> {
         .collect()
 }
 
+/// Asks `gh` for an issue's state. The repository comes from `project.issues`.
+fn gh_issue_state(l: &Loaded, n: u32) -> Result<check::Issue, String> {
+    let slug = l.cfg.project.issues.as_deref().unwrap_or_default();
+    let out = Command::new("gh")
+        .args(["api", &format!("repos/{slug}/issues/{n}"), "--jq", ".state"])
+        .current_dir(&l.root)
+        .output()
+        .map_err(|e| format!("cannot run gh: {e}"))?;
+    if out.status.success() {
+        return match String::from_utf8_lossy(&out.stdout).trim() {
+            "open" => Ok(check::Issue::Open),
+            "closed" => Ok(check::Issue::Closed),
+            other => Err(format!("unexpected issue state {other:?}")),
+        };
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("HTTP 404") {
+        return Ok(check::Issue::NotFound);
+    }
+    Err(format!(
+        "gh api failed: {}",
+        stderr.lines().next().unwrap_or("no output").trim()
+    ))
+}
+
 fn with_temp_view<T>(l: &Loaded, f: impl FnOnce(&Path) -> T) -> Result<T> {
     let dir = std::env::temp_dir().join(format!("prova-view-{}", std::process::id()));
     view::build(&l.cfg, &l.root, &l.path, &dir, false)?;
@@ -175,6 +200,7 @@ fn with_temp_view<T>(l: &Loaded, f: impl FnOnce(&Path) -> T) -> Result<T> {
 fn cmd_check(mut args: Args, json: bool) -> Result<u8> {
     let changed_rev = args.value("--changed")?;
     let release = args.flag("--release");
+    let no_issues = args.flag("--no-issues");
     let l = load(&mut args, json)?;
     args.finish()?;
     let discovered = with_temp_view(&l, |v| discover(&l.cfg, v))?;
@@ -202,12 +228,14 @@ fn cmd_check(mut args: Args, json: bool) -> Result<u8> {
         ),
         None => None,
     };
+    let lookup = |n| gh_issue_state(&l, n);
     let errors = check::check(&check::Input {
         cfg: &l.cfg,
         discovered: &discovered,
         files: &files,
         changed: changed.as_deref(),
         release,
+        issues: (!no_issues).then_some(&lookup as check::Lookup<'_>),
     });
     for e in &errors {
         println!("{e}");

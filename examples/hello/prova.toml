@@ -1,4 +1,4 @@
-#:schema https://raw.githubusercontent.com/podoes/prova/v0.1.0/prova.schema.json
+#:schema https://raw.githubusercontent.com/podoes/prova/v0.1.1/prova.schema.json
 [project]
 name = "hello"
 code = ["checks/**", "lab/**"]
